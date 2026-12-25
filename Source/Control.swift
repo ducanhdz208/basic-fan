@@ -55,12 +55,39 @@ func averageTemperature(_ readings: [Double]) -> Double? {
     let values = readings.filter { $0.isFinite && $0 > 0 && $0 < 125 }
     return values.isEmpty ? nil : values.reduce(0, +) / Double(values.count)
 }
-enum FanAction: Equatable { case automatic, percent(Double), rpm(Double) }
-func fanAction(command: Command, power: PowerSupply, hot: Bool) -> FanAction {
-    guard command.active, !command.suspended, !hot else { return .automatic }
+// What the plugged-in mode reacts to: the hotter of the CPU and GPU averages.
+// Without a CPU reading there is no safe speed to choose, so the caller falls back to Automatic.
+func coolingTemperature(cpu: Double?, gpu: Double?) -> Double? {
+    cpu.map { max($0, gpu ?? $0) }
+}
+// The plugged-in RPM is a floor. Heat adds speed on top of it:
+// boost 0 stays at the floor (70°C or cooler), boost 1 is the hardware maximum (95°C or hotter).
+struct HeatRamp {
+    static let start = 70.0, full = 95.0
+    private static let steps = 20
+    private var level: Int?
+    private static func goal(_ temperature: Double) -> Int {
+        Int((min(1, max(0, (temperature - start) / (full - start))) * Double(steps)).rounded(.up))
+    }
+    // Per two-second tick: climb up to 20%, fall 5% and only once 2°C cooler, so the fans do not pulse.
+    mutating func boost(_ temperature: Double) -> Double {
+        let goal = Self.goal(temperature)
+        var next = level ?? goal
+        if goal > next { next = min(goal, next + 4) }
+        else if Self.goal(temperature + 2) < next { next -= 1 }
+        level = next
+        return Double(next) / Double(Self.steps)
+    }
+    mutating func reset() { level = nil }
+}
+enum FanAction: Equatable { case automatic, percent(Double), atLeast(rpm: Double, boost: Double) }
+func fanAction(command: Command, power: PowerSupply, hot: Bool, boost: Double?) -> FanAction {
+    // No boost means no temperature reading: neither mode may hold a speed blind.
+    guard command.active, !command.suspended, !hot, let boost else { return .automatic }
     switch command.mode {
     case .manual: return .percent(command.percent)
-    case .pluggedIn: return power == .ac ? .rpm(command.rpm) : .automatic
+    case .pluggedIn:
+        return power == .ac ? .atLeast(rpm: command.rpm, boost: boost) : .automatic
     }
 }
 struct Command: Codable {
@@ -80,6 +107,7 @@ struct FanInfo {
     let maximum: Double
     let modeKey: String
     func target(_ percent: Double) -> Double { minimum + (maximum - minimum) * min(100, max(0, percent)) / 100 }
+    func target(atLeast rpm: Double, boost: Double) -> Double { (rpm + (maximum - rpm) * min(1, max(0, boost))).rounded() }
 }
 func machineModel() -> String {
     var n = 0

@@ -28,7 +28,7 @@ final class HardwareFanDriver: FanDriver {
         } catch { close(lock); lock = -1; throw error }
     }
     func apply(_ action: FanAction) throws {
-        if case .rpm(let rpm) = action {
+        if case .atLeast(let rpm, _) = action {
             guard controls.allSatisfy({ rpm >= $0.minimum && rpm <= $0.maximum }) else {
                 throw FanFailure(message: "Requested RPM is outside the shared range of both fans.")
             }
@@ -38,7 +38,7 @@ final class HardwareFanDriver: FanDriver {
         for fan in controls {
             let target: Double
             switch action {
-            case .rpm(let rpm): target = rpm
+            case .atLeast(let rpm, let boost): target = fan.target(atLeast: rpm, boost: boost)
             case .percent(let percent): target = fan.target(percent).rounded()
             case .automatic: return
             }
@@ -71,6 +71,11 @@ final class FanEngine {
     private let driver: FanDriver
     private let power: () -> PowerSupply
     private let hot: () -> Bool
+    private let temperature: () -> Double?
+    private var ramp = HeatRamp()
+    // Manual is a fixed speed, so it ends for good when the Mac gets hot. Its client is told once.
+    private var hotSince: Double?
+    private var stoppedByHeat: UUID?
     private var owner: UUID?
     private var command: Command?
     private var received: Double = 0
@@ -78,8 +83,8 @@ final class FanEngine {
     private var needsCleanup = false
     private(set) var status = "AUTOMATIC"
     var requiresService: Bool { command != nil || needsCleanup }
-    init(driver: FanDriver, power: @escaping () -> PowerSupply, hot: @escaping () -> Bool) {
-        self.driver = driver; self.power = power; self.hot = hot
+    init(driver: FanDriver, power: @escaping () -> PowerSupply, hot: @escaping () -> Bool, temperature: @escaping () -> Double?) {
+        self.driver = driver; self.power = power; self.hot = hot; self.temperature = temperature
     }
     func update(owner client: UUID, mode: String, percent: Double, rpm: Double = 2000, suspended: Bool, now: Double) -> String {
         guard owner == nil || owner == client else { return "ERROR: Another Basic Fan window owns the fan session." }
@@ -87,14 +92,18 @@ final class FanEngine {
             if owner == client { stop() }
             return "ERROR: Invalid fan command."
         }
-        if mode == "automatic" { stop(); return status }
+        if mode == "automatic" { stoppedByHeat = nil; stop(); return status }
         if needsCleanup { stop(); if needsCleanup { return status } }
+        let endedByHeat = stoppedByHeat == client && mode == "manual"
+        stoppedByHeat = nil
+        if endedByHeat { return "MANUAL_HOT" }
         do {
             if owner == nil { try driver.begin(); owner = client }
             let changed = command == nil || command?.mode.rawValue != mode || command?.percent != percent || command?.rpm != rpm || command?.suspended != suspended
             command = Command(percent: percent, timestamp: now, active: true, mode: ControlMode(rawValue: mode)!, suspended: suspended, rpm: rpm)
             received = now
             if changed { tick(now: now) }
+            if status == "MANUAL_HOT" { stoppedByHeat = nil }
         } catch { fail(error) }
         return status
     }
@@ -102,23 +111,39 @@ final class FanEngine {
         if needsCleanup { stop(); return }
         guard let command else { previousTick = now; return }
         do {
-            if let prior = previousTick, now - prior > 3 || now < prior { try driver.apply(.automatic) }
+            if let prior = previousTick, now - prior > 3 || now < prior { hotSince = nil; try driver.apply(.automatic) }
             previousTick = now
             guard (0...6).contains(now - received) else { stop(); return }
             let supply = power(), thermal = hot()
-            let action = fanAction(command: command, power: supply, hot: thermal)
+            let needsReading = command.mode == .manual || supply == .ac
+            let reading = needsReading ? temperature() : nil
+            if command.mode == .manual, !command.suspended, manualTooHot(reading, thermal: thermal, now: now) {
+                stoppedByHeat = owner; stop()
+                if !needsCleanup { status = "MANUAL_HOT" }
+                return
+            }
+            let action = fanAction(command: command, power: supply, hot: thermal, boost: reading.map { ramp.boost($0) })
+            if action == .automatic { ramp.reset() }
             try driver.apply(action)
             switch action {
-            case .rpm: status = "PLUGGED_IN"
+            case .atLeast(_, let boost): status = boost > 0 ? "PLUGGED_IN_COOLING" : "PLUGGED_IN"
             case .percent: status = "MANUAL"
             case .automatic:
-                status = command.suspended ? "PAUSED" : thermal ? "THERMAL" : supply == .battery ? "BATTERY" : "POWER_UNKNOWN"
+                status = command.suspended ? "PAUSED" : thermal ? "THERMAL" : needsReading && reading == nil ? "NO_TEMPERATURE" : supply == .battery ? "BATTERY" : "POWER_UNKNOWN"
             }
         } catch { fail(error) }
     }
+    // Four seconds at 95°C, so a short spike does not end the session. Serious thermal pressure is immediate.
+    private func manualTooHot(_ celsius: Double?, thermal: Bool, now: Double) -> Bool {
+        if thermal { return true }
+        guard let celsius, celsius >= HeatRamp.full else { hotSince = nil; return false }
+        let since = hotSince ?? now
+        hotSince = since
+        return now - since >= 4
+    }
     func disconnect(_ client: UUID) { if owner == client { stop() } }
     func stop() {
-        command = nil
+        command = nil; ramp.reset(); hotSince = nil
         do {
             try driver.finish()
             needsCleanup = false; owner = nil; status = "AUTOMATIC"

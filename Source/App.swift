@@ -9,7 +9,7 @@ final class FanModel: ObservableObject {
     var power = powerSupply()
     var selectedMode: ControlMode = .manual
     var percent: Double = 50
-    var fixedRPM: Double = 2000
+    var minimumRPM: Double = 2000 // Saved under the original "fixedRPM" key so existing settings carry over.
     var rpmRange: ClosedRange<Double> {
         guard controls.count == 2 else { return 1499...5348 }
         return (controls.map { $0.minimum }.max()!)...(controls.map { $0.maximum }.min()!)
@@ -23,6 +23,7 @@ final class FanModel: ObservableObject {
     var error = false
     var onUpdate: (() -> Void)?
     private var suspended = false
+    private var stoppedByHeat = false
     private var activity: NSObjectProtocol?
     private var monitoringActivity: NSObjectProtocol?
     private let sensorQueue = DispatchQueue(label: "local.basicfan.sensors", qos: .utility)
@@ -44,7 +45,7 @@ final class FanModel: ObservableObject {
 
     init() {
         monitoringActivity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Refresh the visible menu-bar CPU temperature every second")
-        if let saved = UserDefaults.standard.object(forKey: "fixedRPM") as? Double, saved.isFinite, (500...15000).contains(saved) { fixedRPM = saved }
+        if let saved = UserDefaults.standard.object(forKey: "fixedRPM") as? Double, saved.isFinite, (500...15000).contains(saved) { minimumRPM = saved }
         scheduleSensors(); refresh(details: true)
         powerObserver = PowerObserver { [weak self] in
             guard let self else { return }
@@ -89,7 +90,7 @@ final class FanModel: ObservableObject {
             DispatchQueue.main.async {
                 self.reading = false; self.temperature = snapshot.cpu
                 self.controls = snapshot.controls
-                if !snapshot.controls.isEmpty { self.fixedRPM = min(self.rpmRange.upperBound, max(self.rpmRange.lowerBound, self.fixedRPM)) }
+                if !snapshot.controls.isEmpty { self.minimumRPM = min(self.rpmRange.upperBound, max(self.rpmRange.lowerBound, self.minimumRPM)) }
                 self.available = snapshot.supported && snapshot.failure == nil
                 for fan in snapshot.controls { self.ranges[fan.id] = "\(Int(fan.minimum))–\(Int(fan.maximum)) RPM" }
                 if details { self.gpu = snapshot.gpu; if snapshot.speeds.count == 2 { self.speeds = snapshot.speeds } }
@@ -97,7 +98,7 @@ final class FanModel: ObservableObject {
                     if let failure = snapshot.failure { self.message = "Fan sensors unavailable. \(failure)" }
                     else if !snapshot.supported { self.message = "This build supports 16-inch M1 Pro / Max MacBook Pro." }
                     else if let automatic = snapshot.automatic {
-                        self.message = automatic ? "Automatic · macOS controls cooling" : "Another fan session is active. Restore Automatic there first."
+                        self.message = automatic ? (self.stoppedByHeat ? "Manual turned off, Mac got hot · macOS controls cooling" : "Automatic · macOS controls cooling") : "Another fan session is active. Restore Automatic there first."
                     }
                 }
                 self.onUpdate?()
@@ -114,11 +115,11 @@ final class FanModel: ObservableObject {
         if running && requested && selectedMode == .manual { writeRequest() }
         onUpdate?()
     }
-    func setFixedRPM(_ value: Double) {
+    func setMinimumRPM(_ value: Double) {
         guard value.isFinite, rpmRange.contains(value) else { return }
-        guard value.rounded() != fixedRPM else { return }
-        fixedRPM = value.rounded()
-        UserDefaults.standard.set(fixedRPM, forKey: "fixedRPM")
+        guard value.rounded() != minimumRPM else { return }
+        minimumRPM = value.rounded()
+        UserDefaults.standard.set(minimumRPM, forKey: "fixedRPM")
         if running && requested && selectedMode == .pluggedIn { writeRequest() }
         onUpdate?()
     }
@@ -175,7 +176,7 @@ final class FanModel: ObservableObject {
             }
         } as? FanHelperProtocol
         guard let proxy else { connectionFailed(); return }
-        proxy.update(mode: mode, percent: percent, rpm: fixedRPM, suspended: suspended) { [weak self] status in
+        proxy.update(mode: mode, percent: percent, rpm: minimumRPM, suspended: suspended) { [weak self] status in
             DispatchQueue.main.async {
                 guard let self, self.connection === connection else { return }
                 self.inFlight = false
@@ -183,12 +184,17 @@ final class FanModel: ObservableObject {
                     self.error = true; self.requested = false; self.running = false; self.endSession()
                     self.message = String(status.dropFirst(7))
                     let old = self.connection; self.connection = nil; old?.invalidate()
+                } else if status == "MANUAL_HOT" && self.requested && self.selectedMode == .manual {
+                    self.running = false; self.requested = false; self.stoppedByHeat = true; self.endSession()
+                    self.message = "Manual turned off, Mac got hot · macOS controls cooling"
                 } else if mode == "automatic" {
                     self.running = false; self.requested = false; self.endSession(); self.message = "Automatic · macOS controls cooling"
                 } else if self.requested {
                     switch status {
                     case "MANUAL": self.message = "Manual · both fans"
-                    case "PLUGGED_IN": self.message = "Plugged in · both fans set to \(Int(self.fixedRPM)) RPM"
+                    case "PLUGGED_IN": self.message = "Plugged in · holding the \(Int(self.minimumRPM)) RPM minimum"
+                    case "PLUGGED_IN_COOLING": self.message = "Plugged in · running faster to cool down"
+                    case "NO_TEMPERATURE": self.message = "Temperature unavailable · Automatic cooling"
                     case "BATTERY": self.message = "On battery · Automatic cooling"
                     case "THERMAL": self.message = "Mac is hot · Automatic cooling until it cools down"
                     case "PAUSED": self.message = "Sleep transition · Automatic cooling"
@@ -205,11 +211,11 @@ final class FanModel: ObservableObject {
     func pluggedInMode() { start(.pluggedIn) }
     func start(_ mode: ControlMode) {
         guard available, !running || requested else { return }
-        error = false; selectedMode = mode; requested = true; running = true
+        error = false; stoppedByHeat = false; selectedMode = mode; requested = true; running = true
         maintainSession(); message = "Applying fan mode…"; writeRequest(); onUpdate?()
     }
     func automatic() {
-        requested = false
+        requested = false; stoppedByHeat = false
         if running { message = "Returning to Automatic…"; writeRequest() }
         else { error = false; refresh(details: true) }
         onUpdate?()
@@ -235,7 +241,7 @@ struct FanView: View {
             rpmError = "Enter \(Int(model.rpmRange.lowerBound))–\(Int(model.rpmRange.upperBound)) RPM."
             return
         }
-        rpmError = nil; model.setFixedRPM(value)
+        rpmError = nil; model.setMinimumRPM(value)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -262,23 +268,23 @@ struct FanView: View {
                         .background(Color.primary.opacity(0.045)).cornerRadius(14)
                 }
             }
-            Toggle("\(Int(model.fixedRPM)) RPM when plugged in", isOn: Binding(
+            Toggle("Minimum \(Int(model.minimumRPM)) RPM when plugged in", isOn: Binding(
                 get: { model.running && model.requested && model.selectedMode == .pluggedIn },
                 set: { $0 ? model.pluggedInMode() : model.automatic() }
             )).toggleStyle(.switch).disabled(!model.available || (model.running && !model.requested))
-            Text("Both fans at \(Int(model.fixedRPM)) RPM on power. Automatic on battery.")
+            Text("Speeds up above \(Int(HeatRamp.start))°C, full speed by \(Int(HeatRamp.full))°C. Automatic on battery.")
                 .font(.caption).foregroundColor(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Plugged-in speed").font(.subheadline)
+                    Text("Plugged-in minimum").font(.subheadline)
                     Spacer()
                     TextField("RPM", text: $rpmText)
                         .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
                         .frame(width: 76).focused($editingRPM).onSubmit { commitRPM() }
-                        .accessibilityLabel("Plugged-in fan speed in RPM")
+                        .accessibilityLabel("Minimum plugged-in fan speed in RPM")
                     Text("RPM").font(.caption).foregroundColor(.secondary)
-                    Stepper("", value: Binding(get: { model.fixedRPM }, set: { model.setFixedRPM($0) }), in: model.rpmRange, step: 100)
-                        .labelsHidden().fixedSize().accessibilityLabel("Adjust plugged-in RPM")
+                    Stepper("", value: Binding(get: { model.minimumRPM }, set: { model.setMinimumRPM($0) }), in: model.rpmRange, step: 100)
+                        .labelsHidden().fixedSize().accessibilityLabel("Adjust minimum plugged-in RPM")
                 }
                 Text(rpmError ?? "\(Int(model.rpmRange.lowerBound))–\(Int(model.rpmRange.upperBound)) RPM · saved automatically")
                     .font(.caption).foregroundColor(rpmError == nil ? .secondary : .orange)
@@ -288,7 +294,7 @@ struct FanView: View {
                 Slider(value: Binding(get: { model.percent }, set: { model.setPercent($0) }), in: 0...100, step: 1).disabled(!model.available || (model.running && (!model.requested || model.selectedMode == .pluggedIn)))
                     .accessibilityLabel("Fan speed between hardware minimum and maximum")
                 HStack { Text("Minimum"); Spacer(); Text("Maximum") }.font(.caption).foregroundColor(.secondary)
-                Text("Manual targets: \(model.targetText(0)) · \(model.targetText(1))").font(.caption).foregroundColor(.secondary)
+                Text("Manual targets: \(model.targetText(0)) · \(model.targetText(1)). Automatic at \(Int(HeatRamp.full))°C.").font(.caption).foregroundColor(.secondary)
             }
             HStack(spacing: 10) {
                 Button("Automatic") { model.automatic() }.buttonStyle(.bordered).controlSize(.large)
@@ -306,9 +312,9 @@ struct FanView: View {
             Text("Closing this window keeps the app in the menu bar. Quit restores Automatic. CPU and GPU show average sensor temperatures.")
                 .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(26).frame(width: 440)
-            .onAppear { rpmText = String(Int(model.fixedRPM)) }
+            .onAppear { rpmText = String(Int(model.minimumRPM)) }
             .onChange(of: editingRPM) { editing in if !editing { commitRPM() } }
-            .onChange(of: model.fixedRPM) { value in
+            .onChange(of: model.minimumRPM) { value in
                 if !editingRPM { rpmText = String(Int(value)); rpmError = nil }
             }
     }
@@ -321,14 +327,14 @@ final class FanWindow: NSWindowController, NSWindowDelegate {
         self.model = model
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 492, height: 720), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = "Basic Fan 1.1.0"; window.isReleasedWhenClosed = false; window.delegate = self
+        window.title = "Basic Fan 1.2.0"; window.isReleasedWhenClosed = false; window.delegate = self
         window.contentView = NSHostingView(rootView: FanView(model: model))
         window.center()
     }
     required init?(coder: NSCoder) { fatalError("Not supported") }
     func update() {
         guard window?.isVisible == true else { return }
-        let state = "\(formatTemp(model.temperature))|\(formatTemp(model.gpu))|\(model.power)|\(model.speeds)|\(model.ranges)|\(model.percent)|\(model.fixedRPM)|\(model.running)|\(model.requested)|\(model.selectedMode)|\(model.available)|\(model.error)|\(model.message)"
+        let state = "\(formatTemp(model.temperature))|\(formatTemp(model.gpu))|\(model.power)|\(model.speeds)|\(model.ranges)|\(model.percent)|\(model.minimumRPM)|\(model.running)|\(model.requested)|\(model.selectedMode)|\(model.available)|\(model.error)|\(model.message)"
         if state != lastState { lastState = state; model.objectWillChange.send() }
     }
     func windowWillClose(_ notification: Notification) {
@@ -352,7 +358,7 @@ func formatTemp(_ value: Double?) -> String { value.map { "\(Int($0.rounded()))�
     private let leftItem = NSMenuItem(title: "Left fan: — RPM", action: nil, keyEquivalent: "")
     private let rightItem = NSMenuItem(title: "Right fan: — RPM", action: nil, keyEquivalent: "")
     private let stateItem = NSMenuItem(title: "Reading fans…", action: nil, keyEquivalent: "")
-    private let modeItem = NSMenuItem(title: "2000 RPM when plugged in", action: #selector(powerMode), keyEquivalent: "")
+    private let modeItem = NSMenuItem(title: "Minimum 2000 RPM when plugged in", action: #selector(powerMode), keyEquivalent: "")
     func applicationDidFinishLaunching(_ notification: Notification) {
         model = FanModel()
         let main = NSMenu(), root = NSMenuItem(), appMenu = NSMenu()
@@ -396,7 +402,7 @@ func formatTemp(_ value: Double?) -> String { value.map { "\(Int($0.rounded()))�
             set(leftItem, "Left fan: \(model.speeds[0]) RPM")
             set(rightItem, "Right fan: \(model.speeds[1]) RPM")
             set(stateItem, model.message)
-            set(modeItem, "\(Int(model.fixedRPM)) RPM when plugged in")
+            set(modeItem, "Minimum \(Int(model.minimumRPM)) RPM when plugged in")
             modeItem.state = model.running && model.requested && model.selectedMode == .pluggedIn ? .on : .off
         }
         windowController?.update()

@@ -1,11 +1,12 @@
-# Basic Fan 1.1.0
+# Basic Fan 1.2.0
 
-- Launch at Login via macOS Login Items, available under Settings & Updates.
-- Manual update checking and optional daily checks against stable GitHub releases.
-- Installer download verification using GitHub SHA-256 digests and exact asset sizes.
-- In-place installation of the app and matching helper through macOS Installer, with administrator approval.
-- Temporary package cleanup after the updated app and matching helper are confirmed on relaunch; no deletion of unrelated files or old app bundles by the updater.
+- The plugged-in RPM is now a minimum instead of a fixed speed. The fans speed up above 70°C and reach full speed by 95°C, using the hotter of the CPU and GPU averages.
+- Manual mode turns itself off and returns control to macOS when the Mac stays at 95°C. It stays off until you apply it again.
+- If the temperature cannot be read, both modes return control to macOS.
+- Your saved RPM carries over as the minimum.
 
-Install this version manually once to enable future update checks. Quit Basic Fan before opening the package. Existing fan settings remain saved; fan modes do not start automatically at login.
+Quit Basic Fan before opening the package; the app and helper must be updated together.
 
-110 automated checks passed, including corrupt downloads, release filtering, version comparisons, cleanup, and symlink safeguards. Launch-at-login behavior across logout/login and the interactive installer handoff still need a live check. No full transactional rollback is provided for an interrupted macOS installation. The app remains ad-hoc signed and the installer unsigned and not notarized.
+346 automated checks passed. On a 16-inch M1 Max MacBook Pro, the minimum and the speed-up at 70°C were confirmed on the real fans. Full speed at 95°C and Manual turning itself off have only been tested in simulation.
+
+The app remains ad-hoc signed and the installer unsigned and not notarized.

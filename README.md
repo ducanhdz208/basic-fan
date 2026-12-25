@@ -6,13 +6,13 @@
 
 A simple macOS menu-bar fan controller. See your CPU temperature at a glance, and set a fan speed for when your Mac is plugged in.
 
-[**Download 1.1.0 (.pkg)**](https://github.com/ducanhdz208/basic-fan/releases/download/v1.1.0/Basic.Fan.1.1.0.pkg) · [Release notes](https://github.com/ducanhdz208/basic-fan/releases/latest)
+[**Download 1.2.0 (.pkg)**](https://github.com/ducanhdz208/basic-fan/releases/download/v1.2.0/Basic.Fan.1.2.0.pkg) · [Release notes](https://github.com/ducanhdz208/basic-fan/releases/latest)
 
 ## Features
 
 - **Live temperatures:** CPU average in the menu bar; click for CPU/GPU averages, power status, and both fan speeds.
-- **Plugged-in mode:** choose your RPM, with automatic cooling on battery. Default: 2000 RPM.
-- **Manual control:** adjust fan speed or return to Automatic.
+- **Plugged-in mode:** choose a minimum RPM. The fans never drop below it, speed up above 70°C, and reach full speed by 95°C. Automatic cooling on battery. Default minimum: 2000 RPM.
+- **Manual control:** adjust fan speed or return to Automatic. Manual turns itself off and hands cooling to macOS when the Mac stays at 95°C.
 - **Quiet background operation:** close settings with ⌘W; monitoring continues without a Dock icon.
 - **Adaptive icon:** light, dark, clear, and tinted appearances.
 
@@ -28,13 +28,13 @@ Install updates using the package so the app and its helper stay matched. Routin
 
 ## Use
 
-Choose **Open Basic Fan…** from the menu-bar dropdown. Enter your **Plugged-in speed** and enable **Fixed RPM when plugged in**. Your RPM is saved, but control modes must be enabled again after relaunch.
+Choose **Open Basic Fan…** from the menu-bar dropdown. Enter your **Plugged-in minimum** and turn on **Minimum RPM when plugged in**. Your RPM is saved, but control modes must be enabled again after relaunch.
 
 CPU readings refresh about every second while awake. GPU and fan readings refresh while the dropdown or settings are visible. Closing settings keeps the app running; **Quit Basic Fan** restores Automatic.
 
 ## Cooling safeguards
 
-Basic Fan returns control to macOS on normal quit, connection loss, heartbeat expiry, or serious thermal pressure. A crash or forced termination of the helper itself cannot guarantee restoration; restart your Mac if control gets stuck. Avoid running another fan controller alongside it.
+Basic Fan returns control to macOS on normal quit, connection loss, heartbeat expiry, missing temperature readings, or serious thermal pressure. A crash or forced termination of the helper itself cannot guarantee restoration; restart your Mac if control gets stuck. Avoid running another fan controller alongside it.
 
 [Technical notes and test results](docs/TECHNICAL_NOTES.md)
 

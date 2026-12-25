@@ -23,19 +23,19 @@ import Foundation
         check(!Command(percent: 50, timestamp: .nan, active: true).valid(now: now), "Invalid time")
         var policy = Command(percent: 0, timestamp: 999, active: true, mode: .pluggedIn)
         let sequence: [PowerSupply] = [.battery, .ac, .ac, .battery, .ac, .unknown]
-        let expected: [FanAction] = [.automatic, .rpm(2000), .rpm(2000), .automatic, .rpm(2000), .automatic]
+        let expected: [FanAction] = [.automatic, .atLeast(rpm: 2000, boost: 0), .atLeast(rpm: 2000, boost: 0), .automatic, .atLeast(rpm: 2000, boost: 0), .automatic]
         for (power, action) in zip(sequence, expected) {
-            check(fanAction(command: policy, power: power, hot: false) == action, "AC / battery / reconnect / unknown transition")
+            check(fanAction(command: policy, power: power, hot: false, boost: 0) == action, "AC / battery / reconnect / unknown transition")
         }
         policy = Command(percent: 100, timestamp: 999, active: true, mode: .pluggedIn)
-        check(fanAction(command: policy, power: .ac, hot: false) == .rpm(2000), "AC speed is exactly 2000, independent of slider")
-        check(fanAction(command: policy, power: .ac, hot: true) == .automatic, "Thermal pressure overrides fixed speed")
+        check(fanAction(command: policy, power: .ac, hot: false, boost: 0) == .atLeast(rpm: 2000, boost: 0), "AC floor is exactly 2000, independent of slider")
+        check(fanAction(command: policy, power: .ac, hot: true, boost: 0) == .automatic, "Thermal pressure overrides the plugged-in floor")
         policy.suspended = true
-        check(fanAction(command: policy, power: .ac, hot: false) == .automatic, "Sleep gives control to macOS")
+        check(fanAction(command: policy, power: .ac, hot: false, boost: 0) == .automatic, "Sleep gives control to macOS")
         policy.suspended = false
-        check(fanAction(command: policy, power: .ac, hot: false) == .rpm(2000), "Wake resumes power policy")
+        check(fanAction(command: policy, power: .ac, hot: false, boost: 0) == .atLeast(rpm: 2000, boost: 0), "Wake resumes power policy")
         policy.mode = .manual
-        check(fanAction(command: policy, power: .battery, hot: false) == .percent(100), "Explicit manual mode is independent of AC policy")
+        check(fanAction(command: policy, power: .battery, hot: false, boost: 0) == .percent(100), "Explicit manual mode is independent of AC policy")
         let encoded = try! JSONEncoder().encode(policy)
         let decoded = try! JSONDecoder().decode(Command.self, from: encoded)
         check(decoded.mode == .manual && decoded.percent == 100 && !decoded.suspended, "Command serialization")
@@ -75,25 +75,52 @@ import Foundation
             fatalError("Rejected writes cannot succeed")
         } catch { check(!readAfterWriteError, "Write rejection propagates without false success") }
         var gate = FanVerificationGate()
-        check(gate.shouldVerify(action: .rpm(2000), now: 0), "First target is verified")
-        check(!gate.shouldVerify(action: .rpm(2000), now: 2), "Stable target avoids repeated writes/checks")
-        check(gate.shouldVerify(action: .rpm(2000), now: 5), "Periodic readback catches external changes")
-        check(gate.shouldVerify(action: .rpm(2500), now: 6), "Changed RPM is immediate")
+        check(gate.shouldVerify(action: .atLeast(rpm: 2000, boost: 0), now: 0), "First target is verified")
+        check(!gate.shouldVerify(action: .atLeast(rpm: 2000, boost: 0), now: 2), "Stable target avoids repeated writes/checks")
+        check(gate.shouldVerify(action: .atLeast(rpm: 2000, boost: 0), now: 5), "Periodic readback catches external changes")
+        check(gate.shouldVerify(action: .atLeast(rpm: 2500, boost: 0), now: 6), "Changed RPM is immediate")
         gate.reset()
-        check(gate.shouldVerify(action: .rpm(2500), now: 7), "Automatic/wake resets target cache")
+        check(gate.shouldVerify(action: .atLeast(rpm: 2500, boost: 0), now: 7), "Automatic/wake resets target cache")
         var hardwareWrites = 0
         try! reconcileFanTarget(target: 2000, read: { FanReadback(mode: 1, target: 2000) }, write: { hardwareWrites += 1 })
         check(hardwareWrites == 0, "Matching hardware state performs no write")
         try! reconcileFanTarget(target: 2000, read: { FanReadback(mode: 0, target: 1499) }, write: { hardwareWrites += 1 })
         check(hardwareWrites == 1, "External reset is reconciled")
         let custom = Command(percent: 50, timestamp: 999, active: true, mode: .pluggedIn, rpm: 2700)
-        check(fanAction(command: custom, power: .ac, hot: false) == .rpm(2700), "Custom plugged-in target")
-        check(fanAction(command: custom, power: .battery, hot: false) == .automatic, "Custom target still gives Automatic on battery")
+        check(fanAction(command: custom, power: .ac, hot: false, boost: 0) == .atLeast(rpm: 2700, boost: 0), "Custom plugged-in target")
+        check(fanAction(command: custom, power: .battery, hot: false, boost: 0) == .automatic, "Custom target still gives Automatic on battery")
         check((try! JSONDecoder().decode(Command.self, from: JSONEncoder().encode(custom))).rpm == 2700, "Custom RPM serialization")
         check(!Command(percent: 50, timestamp: 999, active: true, rpm: .nan).valid(now: now), "Invalid RPM rejected")
         check(sensorInterval(detailsVisible: false, power: .ac) == 1, "Background AC stays live")
         check(sensorInterval(detailsVisible: false, power: .battery) == 1, "Background battery stays live")
         check(sensorInterval(detailsVisible: true, power: .battery) == 1, "Open details stay live")
+        check(fanAction(command: custom, power: .ac, hot: false, boost: nil) == .automatic, "No temperature gives control to macOS")
+        check(coolingTemperature(cpu: 60, gpu: 80) == 80 && coolingTemperature(cpu: 80, gpu: 60) == 80, "Hotter of CPU and GPU drives cooling")
+        check(coolingTemperature(cpu: 60, gpu: nil) == 60 && coolingTemperature(cpu: nil, gpu: 60) == nil, "CPU reading is required")
+        check(fan.target(atLeast: 1540, boost: 0) == 1540, "Cool Mac stays at the minimum")
+        check(fan.target(atLeast: 1540, boost: 1) == 5348, "Full boost is hardware maximum")
+        for (celsius, expected) in [(30.0, 1540.0), (70, 1540), (82.5, 3444), (95, 5348), (100, 5348), (124, 5348)] {
+            var ramp = HeatRamp()
+            check(fan.target(atLeast: 1540, boost: ramp.boost(celsius)) == expected, "Speed at \(celsius)°C")
+        }
+        var lowest = Double.infinity, previous = 0.0
+        for celsius in stride(from: 20.0, through: 120, by: 0.5) {
+            var ramp = HeatRamp()
+            let rpm = fan.target(atLeast: 1540, boost: ramp.boost(celsius))
+            check(rpm >= previous && rpm <= fan.maximum, "Hotter is never slower"); previous = rpm; lowest = min(lowest, rpm)
+        }
+        check(lowest == 1540, "Never below the chosen minimum")
+        var ramp = HeatRamp()
+        check(ramp.boost(60) == 0, "Starts at the floor")
+        check((0..<5).map { _ in ramp.boost(100) } == [0.2, 0.4, 0.6, 0.8, 1], "Reaches full speed within five ticks of 100°C")
+        check(ramp.boost(94) == 1, "Small dip does not slow the fans")
+        check(ramp.boost(60) == 0.95, "Slows down gradually")
+        for _ in 0..<19 { _ = ramp.boost(60) }
+        check(ramp.boost(60) == 0, "Returns to the floor once cool")
+        ramp.reset()
+        check(ramp.boost(100) == 1, "First hot reading after a reset is immediate")
+        policy.mode = .manual
+        check(fanAction(command: policy, power: .battery, hot: false, boost: nil) == .automatic, "Manual does not hold a speed without a temperature")
         print("\(count) checks passed. No hardware writes performed.")
     }
 }

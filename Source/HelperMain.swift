@@ -5,7 +5,7 @@ final class Session: NSObject, FanHelperProtocol {
     let id = UUID()
     let server: HelperServer
     init(_ server: HelperServer) { self.server = server }
-    func ping(withReply reply: @escaping (String) -> Void) { reply("Basic Fan helper 1.1.0 ready") }
+    func ping(withReply reply: @escaping (String) -> Void) { reply("Basic Fan helper 1.2.0 ready") }
     func update(mode: String, percent: Double, rpm: Double, suspended: Bool, withReply reply: @escaping (String) -> Void) {
         server.queue.async {
             let status = self.server.engine.update(owner: self.id, mode: mode, percent: percent, rpm: rpm, suspended: suspended, now: Date().timeIntervalSince1970)
@@ -19,8 +19,11 @@ final class HelperServer: NSObject, NSXPCListenerDelegate {
     private var lastEnvironmentCheck = Date.distantPast
     private var supply = powerSupply()
     private var thermal = ProcessInfo.processInfo.thermalState
+    private lazy var sensors = SMC()
     lazy var engine = FanEngine(driver: HardwareFanDriver(), power: { [unowned self] in self.supply }, hot: { [unowned self] in
         self.thermal == .serious || self.thermal == .critical
+    }, temperature: { [unowned self] in
+        coolingTemperature(cpu: cpuTemperature(self.sensors), gpu: gpuTemperature(self.sensors))
     })
     private var powerObserver: PowerObserver?
     private var thermalObserver: NSObjectProtocol?

@@ -42,7 +42,7 @@ cp Source/Installer-preinstall "$BUILD/scripts/preinstall"
 cp Source/Installer-postinstall "$BUILD/scripts/postinstall"
 chmod 755 "$BUILD/scripts/"* "$BUILD/root/Library/PrivilegedHelperTools/local.basicfan.helper"
 chmod 644 "$BUILD/root/Library/LaunchDaemons/local.basicfan.helper.plist"
-pkgbuild --root "$BUILD/root" --identifier local.basicfan.installer --version 1.1.0 --install-location / --ownership recommended --scripts "$BUILD/scripts" --component-plist Source/Components.plist "Basic Fan.pkg"
+pkgbuild --root "$BUILD/root" --identifier local.basicfan.installer --version 1.2.0 --install-location / --ownership recommended --scripts "$BUILD/scripts" --component-plist Source/Components.plist "Basic Fan.pkg"
 codesign --verify --deep --strict "$APP"
 # Preserve the exact pinned requirement as build metadata for inspection.
 cp "$BUILD/ExpectedClient.swift" Source/ExpectedClient.txt

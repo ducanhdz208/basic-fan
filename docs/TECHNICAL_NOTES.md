@@ -36,9 +36,21 @@ The app prevents App Nap while monitoring so the CPU menu-bar reading continues 
 - Builds use size optimization and whole-module optimization.
 
 
+## Plugged-in minimum (1.2.0)
+
+The chosen RPM is a floor, not a fixed target. Every two seconds the helper reads the CPU and GPU averages itself and uses the hotter one:
+
+- 70°C or cooler: the chosen minimum.
+- 70–95°C: a straight line from the minimum to the hardware maximum, in 5% steps.
+- 95°C or hotter: hardware maximum.
+
+Speed climbs by up to 20% per tick (floor to maximum in about ten seconds) and falls by 5% per tick once the Mac is 2°C cooler. Without a CPU reading the helper restores Automatic.
+
+Manual mode remains a fixed percentage. After four seconds at 95°C, or immediately under serious thermal pressure, the helper ends the manual session and restores Automatic. Manual stays off until it is applied again.
+
 ## Safety behavior
 
-The helper restores Automatic on disconnect, explicit Automatic, or quit. A six-second heartbeat lease is checked by the two-second watchdog, so a silent client stall is normally detected within roughly eight seconds. Serious/critical thermal pressure overrides the fixed/manual setting with Automatic. Sleep notifications and large scheduling gaps also return control to macOS before resuming an eligible session.
+The helper restores Automatic on disconnect, explicit Automatic, or quit. A six-second heartbeat lease is checked by the two-second watchdog, so a silent client stall is normally detected within roughly eight seconds. Serious/critical thermal pressure overrides the plugged-in/manual setting with Automatic. Sleep notifications and large scheduling gaps also return control to macOS before resuming an eligible session.
 
 The helper keeps retrying failed cleanup after a client disconnects. A forced kill or crash of the helper itself cannot guarantee restoration; restart the Mac if cooling control gets stuck. Avoid running a second fan controller at the same time.
 
